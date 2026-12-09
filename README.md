@@ -14,6 +14,12 @@ Linux / macOS (`install.sh`):
 sh -c 's=$(curl -fsSL https://raw.githubusercontent.com/timcash/dialtone-loop/main/install.sh) && eval "$s"'
 ```
 
+Windows PowerShell (`install.ps1`):
+
+```powershell
+$s = curl.exe -fsSL https://raw.githubusercontent.com/timcash/dialtone-loop/main/install.ps1 | Out-String; if ($LASTEXITCODE) { throw 'install.ps1 download failed' }; iex $s
+```
+
 Build and hot-install locally into Dialtone:
 
 ```sh
