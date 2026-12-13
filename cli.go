@@ -36,6 +36,10 @@ const usageText = `usage: dialtone loop <command> [flags]
 6-stage recursive self-improvement (RSI) loop commands:
   init <id> --plugin <name> --repo <dir> --metric "<key><=target>" [--node <peer>] [--runs N]
                            Stage 1: lock Go verifier SHA-256 and record baseline metrics
+  plan [<goal-id>] --title "<t>" --summary "<s>" [--kind plan|proposal|research|review|claim|handoff|note] [--status open|claimed|ready_for_exec] [--steps "a;b"] [--repos "r1,r2"] [--channel metal] [--json]
+                           Write a structured plan/claim/review into the shared loop coordination system
+  plans [--goal <id>] [--kind <k>] [--status <s>] [--channel metal] [--limit 30] [--json]
+                           Read the shared loop coordination feed (plans, claims, handoffs)
   check <id> [--node <peer>] [--runs N] [--record <cand>] [--json]
                            Stage 1: verify locked test hash, run verifier, measure p50/p95 & LOC
   adapt <id> [--nodes n1,n2] [--models claude,codex,agy,grok] [--max-iters N] [--dry-run] [--json]
@@ -52,7 +56,7 @@ const usageText = `usage: dialtone loop <command> [flags]
                            Inspect all archive candidates or the non-dominated Pareto frontier
   promote <id> <cand> [--dry-run] [--json]
                            Print human-approved build/install/test steps for a passing candidate
-  prompt [--stage all|adapt|simplify|speed|research]
+  prompt [--stage all|plan|adapt|simplify|speed|research]
                            Print the built-in RSI agent system prompt
 
 Standard plugin commands:
@@ -80,6 +84,10 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		return 0
 	case "init":
 		return runLoopInit(args[1:], stdout, stderr)
+	case "plan", "coordinate":
+		return runLoopPlan(args[1:], stdout, stderr)
+	case "plans", "coordination":
+		return runLoopPlans(args[1:], stdout, stderr)
 	case "check":
 		return runLoopCheck(args[1:], stdout, stderr)
 	case "adapt":

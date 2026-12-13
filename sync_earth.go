@@ -3,7 +3,10 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
+	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -27,6 +30,22 @@ func loadEarthSyncToken() string {
 	return strings.TrimSpace(string(b))
 }
 
+func earthHubURL() string {
+	hub := strings.TrimRight(strings.TrimSpace(os.Getenv("DIALTONE_EARTH_URL")), "/")
+	if hub == "" {
+		return "https://dialtone.earth"
+	}
+	return hub
+}
+
+func defaultLoopChannel() string {
+	ch := strings.TrimSpace(os.Getenv("DIALTONE_CHANNEL"))
+	if ch == "" {
+		return "metal"
+	}
+	return ch
+}
+
 // syncLoopToEarth best-effort mirrors local dialtone loop state and latest candidate
 // into the shared dialtone.earth channel loop store (/api/channels/<ch>/loops) so CLI
 // runs and remote MCP agents collaborate on one Pareto frontier.
@@ -43,14 +62,8 @@ func syncLoopToEarth(st loopState) {
 	if tok == "" {
 		return
 	}
-	hub := strings.TrimRight(explicitHub, "/")
-	if hub == "" {
-		hub = "https://dialtone.earth"
-	}
-	channel := strings.TrimSpace(os.Getenv("DIALTONE_CHANNEL"))
-	if channel == "" {
-		channel = "metal"
-	}
+	hub := earthHubURL()
+	channel := defaultLoopChannel()
 	host := st.Node
 	if host == "" {
 		if h, err := os.Hostname(); err == nil && h != "" {
@@ -113,4 +126,262 @@ func syncLoopToEarth(st loopState) {
 	if err == nil && resp != nil && resp.Body != nil {
 		_ = resp.Body.Close()
 	}
+}
+
+func runLoopPlan(args []string, stdout, stderr io.Writer) int {
+	var goalID, title, summary, kind, status, channel, stepsRaw, reposRaw, parentID string
+	asJSON := false
+	kind = "plan"
+	status = "open"
+	channel = defaultLoopChannel()
+
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		switch a {
+		case "--goal":
+			if i+1 < len(args) {
+				i++
+				goalID = args[i]
+			}
+		case "--title":
+			if i+1 < len(args) {
+				i++
+				title = args[i]
+			}
+		case "--summary":
+			if i+1 < len(args) {
+				i++
+				summary = args[i]
+			}
+		case "--kind":
+			if i+1 < len(args) {
+				i++
+				kind = args[i]
+			}
+		case "--status":
+			if i+1 < len(args) {
+				i++
+				status = args[i]
+			}
+		case "--channel":
+			if i+1 < len(args) {
+				i++
+				channel = args[i]
+			}
+		case "--steps":
+			if i+1 < len(args) {
+				i++
+				stepsRaw = args[i]
+			}
+		case "--repos":
+			if i+1 < len(args) {
+				i++
+				reposRaw = args[i]
+			}
+		case "--parent":
+			if i+1 < len(args) {
+				i++
+				parentID = args[i]
+			}
+		case "--json":
+			asJSON = true
+		default:
+			if !strings.HasPrefix(a, "-") && goalID == "" {
+				goalID = a
+			}
+		}
+	}
+
+	if strings.TrimSpace(title) == "" && strings.TrimSpace(summary) == "" {
+		_, _ = fmt.Fprintln(stderr, "dialtone loop plan: --title or --summary is required")
+		return 2
+	}
+	tok := loadEarthSyncToken()
+	if tok == "" {
+		_, _ = fmt.Fprintln(stderr, "dialtone loop plan: missing dialtone.earth token (~/.config-dialtone-earth/token or DIALTONE_EARTH_TOKEN)")
+		return 1
+	}
+
+	host, _ := os.Hostname()
+	if host == "" {
+		host = "cli"
+	}
+	payload := map[string]any{
+		"kind":      kind,
+		"status":    status,
+		"title":     title,
+		"summary":   summary,
+		"host":      host,
+		"transport": "cli",
+	}
+	if goalID != "" {
+		payload["goal_id"] = goalID
+	}
+	if parentID != "" {
+		payload["parent_id"] = parentID
+	}
+	if stepsRaw != "" {
+		var steps []string
+		for _, s := range strings.Split(stepsRaw, ";") {
+			if t := strings.TrimSpace(s); t != "" {
+				steps = append(steps, t)
+			}
+		}
+		if len(steps) > 0 {
+			payload["steps"] = steps
+		}
+	}
+	if reposRaw != "" {
+		var repos []string
+		for _, r := range strings.Split(reposRaw, ",") {
+			if t := strings.TrimSpace(r); t != "" {
+				repos = append(repos, t)
+			}
+		}
+		if len(repos) > 0 {
+			payload["target_repos"] = repos
+		}
+	}
+
+	body, _ := json.Marshal(payload)
+	endpoint := earthHubURL() + "/api/channels/" + url.PathEscape(channel) + "/loops/coordinate"
+	req, err := http.NewRequest(http.MethodPost, endpoint, bytes.NewReader(body))
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "dialtone loop plan: %v\n", err)
+		return 1
+	}
+	req.Header.Set("Authorization", "Bearer "+tok)
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("User-Agent", "dialtone-loop/0.1")
+
+	client := &http.Client{Timeout: 10 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "dialtone loop plan: %v\n", err)
+		return 1
+	}
+	defer func() { _ = resp.Body.Close() }()
+	raw, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode >= 300 {
+		_, _ = fmt.Fprintf(stderr, "dialtone loop plan: HTTP %d: %s\n", resp.StatusCode, strings.TrimSpace(string(raw)))
+		return 1
+	}
+	if asJSON {
+		_, _ = fmt.Fprintln(stdout, strings.TrimSpace(string(raw)))
+		return 0
+	}
+	var parsed struct {
+		Entry struct {
+			ID     string `json:"id"`
+			Kind   string `json:"kind"`
+			Status string `json:"status"`
+			Role   string `json:"role"`
+			Title  string `json:"title"`
+		} `json:"entry"`
+	}
+	_ = json.Unmarshal(raw, &parsed)
+	_, _ = fmt.Fprintf(stdout, "Recorded [%s] %s (%s/%s): %s\n", parsed.Entry.Role, parsed.Entry.ID, parsed.Entry.Kind, parsed.Entry.Status, parsed.Entry.Title)
+	return 0
+}
+
+func runLoopPlans(args []string, stdout, stderr io.Writer) int {
+	var goalID, kind, status, channel string
+	limit := "30"
+	asJSON := false
+	channel = defaultLoopChannel()
+
+	for i := 0; i < len(args); i++ {
+		switch args[i] {
+		case "--goal":
+			if i+1 < len(args) {
+				i++
+				goalID = args[i]
+			}
+		case "--kind":
+			if i+1 < len(args) {
+				i++
+				kind = args[i]
+			}
+		case "--status":
+			if i+1 < len(args) {
+				i++
+				status = args[i]
+			}
+		case "--channel":
+			if i+1 < len(args) {
+				i++
+				channel = args[i]
+			}
+		case "--limit":
+			if i+1 < len(args) {
+				i++
+				limit = args[i]
+			}
+		case "--json":
+			asJSON = true
+		}
+	}
+
+	tok := loadEarthSyncToken()
+	if tok == "" {
+		_, _ = fmt.Fprintln(stderr, "dialtone loop plans: missing dialtone.earth token (~/.config-dialtone-earth/token or DIALTONE_EARTH_TOKEN)")
+		return 1
+	}
+	q := url.Values{}
+	q.Set("limit", limit)
+	if goalID != "" {
+		q.Set("goal", goalID)
+	}
+	if kind != "" {
+		q.Set("kind", kind)
+	}
+	if status != "" {
+		q.Set("status", status)
+	}
+	endpoint := earthHubURL() + "/api/channels/" + url.PathEscape(channel) + "/loops/coordinate?" + q.Encode()
+	req, err := http.NewRequest(http.MethodGet, endpoint, nil)
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "dialtone loop plans: %v\n", err)
+		return 1
+	}
+	req.Header.Set("Authorization", "Bearer "+tok)
+	req.Header.Set("User-Agent", "dialtone-loop/0.1")
+
+	client := &http.Client{Timeout: 10 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "dialtone loop plans: %v\n", err)
+		return 1
+	}
+	defer func() { _ = resp.Body.Close() }()
+	raw, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode >= 300 {
+		_, _ = fmt.Fprintf(stderr, "dialtone loop plans: HTTP %d: %s\n", resp.StatusCode, strings.TrimSpace(string(raw)))
+		return 1
+	}
+	if asJSON {
+		_, _ = fmt.Fprintln(stdout, strings.TrimSpace(string(raw)))
+		return 0
+	}
+	var parsed struct {
+		Entries []struct {
+			ID      string `json:"id"`
+			TS      string `json:"ts"`
+			Role    string `json:"role"`
+			Kind    string `json:"kind"`
+			Status  string `json:"status"`
+			Actor   string `json:"actor"`
+			Title   string `json:"title"`
+			Summary string `json:"summary"`
+		} `json:"entries"`
+	}
+	_ = json.Unmarshal(raw, &parsed)
+	if len(parsed.Entries) == 0 {
+		_, _ = fmt.Fprintf(stdout, "No loop coordination entries on #%s yet.\n", channel)
+		return 0
+	}
+	for _, e := range parsed.Entries {
+		_, _ = fmt.Fprintf(stdout, "%s  [%s]  %s/%s  %s  %s — %s\n", e.TS, strings.ToUpper(e.Role), e.Kind, e.Status, e.Actor, e.Title, e.Summary)
+	}
+	return 0
 }
