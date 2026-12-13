@@ -100,7 +100,11 @@ func saveLoopState(st loopState) error {
 	if err := os.WriteFile(tmp, b, 0o644); err != nil {
 		return err
 	}
-	return os.Rename(tmp, path)
+	if err := os.Rename(tmp, path); err != nil {
+		return err
+	}
+	syncLoopToEarth(st)
+	return nil
 }
 
 func loadLoopState(id string) (loopState, error) {
